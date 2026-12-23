@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"image"
 	"image/color"
 	"io"
@@ -58,9 +59,10 @@ type row struct{ open, close widget.Clickable }
 
 type window struct {
 	gio.Window
-	theme *material.Theme
-	app   *app
-	page  page
+	theme   *material.Theme
+	app     *app
+	page    page
+	overlay overlay
 
 	rows                   map[any]*row
 	give, addTab, addSpace widget.Clickable
@@ -74,10 +76,12 @@ type window struct {
 	sized                  [2]int
 	scale                  float32
 	title                  string
+	focusPage              bool // once it takes input again
 	focusAddress           bool // at the next frame, as the dialog keeps it from taking the focus
 
 	mu       sync.Mutex
 	problem  string
+	warning  string         // to stay
 	clipText *string        // to put on the clipboard
 	readers  []func(string) // waiting for its text
 	asked    bool
@@ -125,6 +129,13 @@ func (w *window) run(a *app, ready func() error) error {
 	w.app = a
 	go func() {
 		for range a.changed {
+			a.mu.Lock()
+			problem := a.problem
+			a.problem = ""
+			a.mu.Unlock()
+			if problem != "" {
+				w.do(func() error { return errors.New(problem) })
+			}
 			w.Invalidate()
 		}
 	}()
@@ -299,6 +310,7 @@ func (w *window) layoutSide(g gtx, shown *space) dims {
 			return layout.Inset{Left: 8, Top: 4}.Layout(g, w.quiet(&w.addSpace, "+  New Space"))
 		}),
 		layout.Flexed(1, func(g gtx) dims { return dims{Size: g.Constraints.Min} }),
+		layout.Rigid(func(g gtx) dims { return w.layoutDownloads(g, shown) }),
 		layout.Rigid(func(g gtx) dims {
 			text, c := "Give to agent  (F8)", green
 			if shown.who() == agent {
@@ -412,6 +424,12 @@ func (w *window) layoutAddress(g gtx, s *space) dims {
 	w.mu.Lock()
 	problem := w.problem
 	w.mu.Unlock()
+	if problem == "" {
+		problem = w.warning
+	}
+	if len(problem) > 110 { // the log has all of it
+		problem = strings.ToValidUTF8(problem[:110], "") + "…"
+	}
 	return layout.Flex{Alignment: layout.Middle}.Layout(g,
 		layout.Rigid(w.quiet(&w.back, "←")),
 		layout.Rigid(w.quiet(&w.forward, "→")),
@@ -419,6 +437,7 @@ func (w *window) layoutAddress(g gtx, s *space) dims {
 		layout.Flexed(1, func(g gtx) dims {
 			return layout.UniformInset(6).Layout(g, func(g gtx) dims { return w.field(g, &w.address, "Address") })
 		}),
+		layout.Rigid(func(g gtx) dims { return w.layoutFind(g, s) }),
 		layout.Rigid(func(g gtx) dims {
 			if problem == "" {
 				return dims{}
@@ -458,7 +477,13 @@ func (w *window) layoutPage(g gtx, s *space) dims {
 		paint.PaintOp{}.Add(g.Ops)
 		area.Pop()
 	}
-	w.page.update(g, w, s)
+	if s.who() == agent || len(v.pending()) == 0 { // or else what the person does is for the question
+		w.page.update(g, w, s)
+		if w.focusPage {
+			w.focusPage = false
+			g.Execute(key.FocusCmd{Tag: &w.page})
+		}
+	}
 	w.page.cursor(v).Add(g.Ops)
 	event.Op(g.Ops, &w.page)
 	if s.who() == agent {
@@ -466,6 +491,7 @@ func (w *window) layoutPage(g gtx, s *space) dims {
 		vignette(g, size, 0.55+0.35*math.Sin(2*math.Pi*phase))
 		g.Execute(op.InvalidateCmd{At: g.Now.Add(50 * time.Millisecond)})
 	}
+	w.layoutOverlay(g, s, size)
 	return dims{Size: size}
 }
 

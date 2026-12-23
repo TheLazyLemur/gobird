@@ -68,6 +68,9 @@ func (p *page) update(g gtx, w *window, s *space) {
 		case pointer.Event:
 			if e.Kind == pointer.Press {
 				g.Execute(key.FocusCmd{Tag: p})
+				if s.who() == agent {
+					w.overlay.refused = g.Now
+				}
 			}
 			p.mouse(s, e)
 		case key.Event:
@@ -151,6 +154,12 @@ func (p *page) key(g gtx, w *window, s *space, e key.Event) {
 
 func (p *page) shortcut(g gtx, w *window, s *space, e key.Event) bool {
 	run := func(action func(*view) error) { w.do(func() error { return s.as(human, action) }) }
+	if e.Modifiers.Contain(key.ModCtrl) {
+		if step, ok := map[key.Name]int{"+": 1, "=": 1, "-": -1, "0": 0}[e.Name]; ok {
+			run(func(v *view) error { return v.zoom(step) })
+			return true
+		}
+	}
 	switch e.Modifiers {
 	case key.ModCtrl:
 		switch e.Name {
@@ -162,6 +171,8 @@ func (p *page) shortcut(g gtx, w *window, s *space, e key.Event) bool {
 			run((*view).paste)
 		case "A":
 			run((*view).selectAll)
+		case "F":
+			w.openFind(g)
 		case "R":
 			run((*view).reload)
 		case "L":

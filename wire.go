@@ -131,6 +131,8 @@ func (d *decoder) utf16() string {
 	}
 	return utf16String(units)
 }
+func (e *encoder) fd(fd int) { e.fds = append(e.fds, fd) }
+
 func (d *decoder) fd() int {
 	if len(d.fds) == 0 {
 		d.err = errors.New("message lacks a file")

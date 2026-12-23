@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bufio"
 	"errors"
 	"fmt"
 	"image"
@@ -9,6 +10,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -43,7 +45,13 @@ func serveAgent(a *app) (net.Listener, error) {
 			}
 			go func() {
 				defer c.Close()
-				line, _ := io.ReadAll(c)
+				in := bufio.NewReader(c)
+				if start, _ := in.Peek(4); string(start) == "ego\n" {
+					in.Discard(4)
+					serveEgo(a, c, in)
+					return
+				}
+				line, _ := io.ReadAll(in)
 				if out, err := runCommand(a, string(line)); err != nil {
 					fmt.Fprint(c, "error: ", err)
 				} else {
@@ -68,7 +76,7 @@ func runCommand(a *app, line string) (string, error) {
 	case "spaces":
 		var out []string
 		for _, s := range a.list() {
-			out = append(out, fmt.Sprintf("%s(profile=%s controller=%s tabs=%d)", s.name, s.profile, s.who(), len(s.list())))
+			out = append(out, fmt.Sprintf("%s(id=%d profile=%s controller=%s tabs=%d)", s.name, s.id, s.profile, s.who(), len(s.list())))
 		}
 		return strings.Join(out, "\n"), nil
 	case "new":
@@ -93,11 +101,55 @@ func runCommand(a *app, line string) (string, error) {
 	switch name {
 	case "status":
 		v := s.tab()
-		return fmt.Sprintf("space=%s controller=%s url=%s title=%q", s.name, s.who(), v.url(), v.title()), nil
+		return fmt.Sprintf("%sspace=%s controller=%s url=%s title=%q", questions(v), s.name, s.who(), v.url(), v.title()), nil
 	case "read":
-		return s.tab().read(rest == "all")
+		v := s.tab()
+		asked := questions(v)
+		if slices.ContainsFunc(v.pending(), (*ask).blocks) {
+			return asked + "The page stands still until then.", nil
+		}
+		page, err := v.read(rest == "all")
+		return asked + page, err
 	case "wait":
-		return "", s.wait(rest, 15*time.Second)
+		limit := 15 * time.Second
+		if first, words, more := strings.Cut(rest, " "); more && secondsWord.MatchString(first) {
+			limit, _ = time.ParseDuration(first)
+			rest = words
+		}
+		return "", s.wait(rest, limit)
+	case "dialog":
+		verb, text, _ := strings.Cut(rest, " ")
+		if verb != "ok" && verb != "cancel" {
+			return "", errors.New("usage: dialog ok|cancel [TEXT]")
+		}
+		return "", s.dialog(agent, verb == "ok", text)
+	case "select", "upload":
+		first, what, _ := strings.Cut(rest, " ")
+		ref, err := strconv.Atoi(first)
+		if err != nil && name == "upload" && rest != "" {
+			return "", s.attach(agent, rest)
+		}
+		if err != nil || what == "" {
+			return "", fmt.Errorf("usage: %s ELEMENT OPTION or FILE", name)
+		}
+		if name == "select" {
+			return "", s.choose(agent, ref, what)
+		}
+		return "", s.upload(agent, ref, []string{what})
+	case "downloads":
+		var out []string
+		for _, d := range s.hub.downloadList() {
+			out = append(out, d.String())
+		}
+		return strings.Join(out, "\n"), nil
+	case "give":
+		if err := s.allowed(agent); err != nil {
+			return "", err
+		}
+		s.finish()
+		return "", nil
+	case "close":
+		return "", a.closeSpace(agent, s)
 	case "hover":
 		return number(s.hover)
 	case "fill":
@@ -144,6 +196,17 @@ func runCommand(a *app, line string) (string, error) {
 		return "", s.scroll(agent, notches)
 	}
 	return "", fmt.Errorf("unknown command %q", name)
+}
+
+var secondsWord = regexp.MustCompile(`^\d+s$`)
+
+func questions(v *view) (out string) {
+	for _, q := range v.pending() {
+		if q.kind != "menu" {
+			out += fmt.Sprintf("The page asks: %s. Answer with do dialog.\n", q)
+		}
+	}
+	return out
 }
 
 func pickSpace(a *app, name string) (*space, error) {

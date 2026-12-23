@@ -2,10 +2,12 @@ package main
 
 import (
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 )
 
 const formPage = `<!doctype html><title>{"wd"}</title><style>body{font:16px sans-serif}</style>
@@ -221,4 +223,75 @@ d.firstChild.onfocus=()=>{d.innerHTML='loading';setTimeout(()=>{d.innerHTML='<in
 		t.Fatal(err)
 	}
 	waitTitle(t, s.tab(), "two words")
+}
+
+func TestScriptClicksInAnIframeFarDownThePage(t *testing.T) {
+	// given
+	// ... a page with a button in an iframe below what shows
+	a, _ := newProbe(t)
+	s := openPage(t, a, `<div style="height:3000px"></div><iframe srcdoc="<button onclick='parent.document.title=&quot;framed&quot;'>Inside</button>"></iframe>`)
+
+	// when
+	// ... a script clicks it
+	out := script(t, a, `const page = (await createTaskSpace("frames")).page("p1"); await page.goto("`+s.tab().url()+`");
+		await page.click("loc=role:button[name='Inside']"); console.log(await page.title())`)
+
+	// then
+	// ... the click lands
+	if !strings.Contains(out, "framed") {
+		t.Fatalf("title after the click: %q", out)
+	}
+}
+
+func TestScriptWorksInAnIframeOfAnotherSite(t *testing.T) {
+	// given
+	// ... a page with a form of another site far down, as payment forms are
+	a, _ := newProbe(t)
+	other := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html")
+		io.WriteString(w, `<input id="card" aria-label="Card number"><button onclick="document.querySelector('p').textContent='paid '+card.value+' '+event.isTrusted">Pay</button><p></p>`)
+	}))
+	defer other.Close()
+	s := openPage(t, a, `<h1>Shop</h1><div style="height:2000px"></div><iframe style="margin:30px;border:5px solid" src="`+strings.Replace(other.URL, "127.0.0.1", "localhost", 1)+`"></iframe>`)
+
+	// when
+	// ... a script reads the page, fills in the form and sends it
+	out := script(t, a, `const page = (await createTaskSpace("shop")).page("p1"); await page.goto("`+s.tab().url()+`");
+		console.log(await page.snapshot({ scope: "full_page" }));
+		await page.fill("loc=css:#card", "4242"); await page.click("loc=role:button[name='Pay']");
+		const text = await page.snapshot({ scope: "full_page" }); console.log(text);
+		console.log("alone:", (await page.snapshot({ scope: "subtree", root: "@" + text.match(/button "Pay" \[ref=(\d+)/)[1] })).split("\n").slice(-1)[0].trim())`)
+
+	// then
+	// ... the form was in the text, took real input, and part of it can be read alone
+	for _, wanted := range []string{"Shop", `textbox "Card number"`, "paid 4242 true", `alone: button "Pay"`} {
+		if !strings.Contains(out, wanted) {
+			t.Errorf("no %q in:\n%s", wanted, out)
+		}
+	}
+}
+
+func TestScriptWaitsForAPageThatComesInParts(t *testing.T) {
+	// given
+	// ... a small page of which the end takes a while
+	a, _ := newProbe(t)
+	s := openPage(t, a, `<p>first</p>`)
+	slow := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html")
+		io.WriteString(w, `<!doctype html><h1>Parts</h1>`)
+		w.(http.Flusher).Flush()
+		time.Sleep(700 * time.Millisecond)
+	}))
+	defer slow.Close()
+
+	// when
+	// ... a script reads it as soon as it is there
+	out := script(t, a, `const page = (await createTaskSpace("parts")).page("p1"); await page.goto("`+s.tab().url()+`");
+		await page.goto("`+slow.URL+`", { waitUntil: "commit" }); console.log(await page.evaluate(() => document.querySelector("h1").textContent))`)
+
+	// then
+	// ... it gets the text rather than an error
+	if !strings.Contains(out, "Parts") {
+		t.Errorf("read: %s", out)
+	}
 }

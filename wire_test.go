@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"net"
 	"os"
+	"slices"
 	"testing"
 
 	"golang.org/x/sys/unix"
@@ -71,4 +72,21 @@ func connPair(t *testing.T) (*conn, *conn) {
 		return newConn(c.(*net.UnixConn))
 	}
 	return wrap(fds[0]), wrap(fds[1])
+}
+
+func TestChangedMessagesOfAnotherVersionAreNamed(t *testing.T) {
+	// given
+	// ... a newer protocol with one message that we use changed, and another one changed that we do not use
+	ours := "endpoint X {\n    view_load(u64 a) =|\n    never_used(u64 a) =|\n}"
+	theirs := "endpoint X {\n    brand_new() =|\n    view_load(u64 a, bool b) =|\n    never_used(u32 a) =|\n}"
+
+	// when
+	// ... they are compared
+	got := changedMessages(ours, theirs)
+
+	// then
+	// ... only the first counts
+	if !slices.Equal(got, []string{"view_load"}) {
+		t.Fatal(got)
+	}
 }

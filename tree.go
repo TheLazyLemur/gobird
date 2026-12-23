@@ -174,7 +174,8 @@ func (v *view) find(ref int) (*node, error) {
 
 // viewport is the part of the page that shows, in the units of its elements.
 func (v *view) viewport() image.Rectangle {
-	w, h, scale := v.dimensions()
+	w, h, _ := v.dimensions()
+	scale := v.cssScale()
 	return image.Rect(0, 0, int(float64(w)/scale), int(float64(h)/scale))
 }
 
@@ -199,7 +200,7 @@ func (v *view) reveal(ref int) (x, y int, err error) {
 	if shown.Empty() {
 		return 0, 0, fmt.Errorf("element %d has nothing visible to act on", ref)
 	}
-	_, _, scale := v.dimensions()
+	scale := v.cssScale()
 	return int(float64(shown.Min.X+shown.Max.X) / 2 * scale), int(float64(shown.Min.Y+shown.Max.Y) / 2 * scale), nil
 }
 

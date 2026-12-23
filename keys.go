@@ -11,6 +11,7 @@ const (
 	modCtrl
 	modShift
 	modSuper
+	modKeypad
 )
 
 // The characters of a US keyboard, and the same keys with Shift.

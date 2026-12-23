@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"math"
 	"slices"
@@ -20,6 +21,7 @@ func (c controller) String() string { return [...]string{"human", "agent"}[c] }
 
 // space is a group of tabs with one profile, controlled by the human or the agent. Input from the other is refused.
 type space struct {
+	id            int
 	name, profile string
 	app           *app
 	hub           *hub
@@ -30,6 +32,12 @@ type space struct {
 	active     int
 	origin     [2]int // of the page on the screen
 	pointer    [2]int
+	task       bool            // the agent works here, even while the human has control
+	byAgent    bool            // the agent made it
+	doing      string          // what the agent says it does
+	held       map[string]bool // keys that the agent holds down
+	heldIn     *view
+	reason     string // why the human got control, if not by choice
 }
 
 func (s *space) who() controller { s.mu.Lock(); defer s.mu.Unlock(); return s.controller }
@@ -38,7 +46,23 @@ func (s *space) list() []*view   { s.mu.Lock(); defer s.mu.Unlock(); return slic
 
 func (s *space) toggle() {
 	s.mu.Lock()
-	s.controller = 1 - s.controller
+	next := 1 - s.controller
+	s.mu.Unlock()
+	s.give(next, "")
+}
+
+// give hands over control. A Space that the agent once had stays its task until it says it is finished.
+func (s *space) give(c controller, reason string) {
+	s.mu.Lock()
+	s.controller, s.reason = c, reason
+	s.task = s.task || c == agent
+	s.mu.Unlock()
+	s.app.refresh()
+}
+
+func (s *space) finish() {
+	s.mu.Lock()
+	s.controller, s.task, s.doing, s.reason = human, false, "", ""
 	s.mu.Unlock()
 	s.app.refresh()
 }
@@ -64,16 +88,59 @@ func (s *space) add(v *view) {
 	s.active = len(s.tabs) - 1
 	s.mu.Unlock()
 	s.app.refresh()
+	s.hub.tell(v, "opened", nil)
 }
 
-func (s *space) open(url string) error {
+func (s *space) open(url string) error { _, err := s.openTab(url); return err }
+
+func (s *space) openTab(url string) (*view, error) {
 	v, err := s.app.newView(s.hub)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	s.add(v)
-	return v.load(address(url))
+	// Code cannot run in a tab without a page. DevTools have to come before the first real page too, as the engine
+	// stops for seconds if they come while that loads.
+	v.mu.Lock()
+	left := v.left
+	v.mu.Unlock()
+	if err := v.load("about:blank"); err != nil {
+		return nil, err
+	}
+	select {
+	case <-left:
+	case <-time.After(3 * time.Second):
+	}
+	if err := v.ask(nil, "void 0"); err != nil {
+		return v, err
+	}
+	if url == "" || url == "about:blank" {
+		return v, nil
+	}
+	return v, v.load(address(url))
 }
+
+// activate has the agent work in a tab.
+func (s *space) activate(v *view) error {
+	err := s.as(agent, func(*view) error {
+		index := slices.Index(s.tabs, v)
+		if index < 0 {
+			return errors.New("the tab is closed")
+		}
+		if s.active == index {
+			return errNothing
+		}
+		s.active = index
+		return nil
+	})
+	if err == errNothing {
+		return nil
+	}
+	s.app.refresh()
+	return err
+}
+
+var errNothing = errors.New("")
 
 func (s *space) newTab(c controller, url string) error {
 	if err := s.allowed(c); err != nil {
@@ -122,6 +189,7 @@ func (s *space) remove(v *view) error {
 	s.mu.Unlock()
 	if index >= 0 {
 		v.destroy()
+		s.hub.tell(v, "closed", nil)
 	}
 	s.app.refresh()
 	return nil

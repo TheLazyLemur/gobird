@@ -3,11 +3,15 @@ package main
 import (
 	"errors"
 	"fmt"
+	"log"
 	"os"
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
+	"strings"
 	"sync"
+	"unicode"
 )
 
 // app is the browser: its Spaces, and an engine for each profile that they use.
@@ -22,6 +26,8 @@ type app struct {
 
 	mu            sync.Mutex
 	spaces        []*space
+	made          int    // Spaces, ever
+	problem       string // that an engine told of
 	shown         *space
 	focused       bool // the window has the keyboard
 	width, height int  // of the pages
@@ -36,8 +42,11 @@ func newApp(root string, screen screenSize, clip clipboard) *app {
 var plainName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]*$`)
 
 func (a *app) newSpace(name, profile string, c controller, url string) (*space, error) {
-	if !plainName.MatchString(name) || !plainName.MatchString(profile) {
-		return nil, errors.New("names of Spaces and profiles take letters, digits, - and _")
+	if !plainName.MatchString(profile) {
+		return nil, errors.New("names of profiles take letters, digits, - and _")
+	}
+	if strings.TrimSpace(name) == "" || strings.ContainsFunc(name, unicode.IsControl) {
+		return nil, errors.New("a Space needs a name")
 	}
 	if a.find(name) != nil {
 		return nil, fmt.Errorf("there is a Space %s already", name)
@@ -46,11 +55,13 @@ func (a *app) newSpace(name, profile string, c controller, url string) (*space, 
 	if err != nil {
 		return nil, err
 	}
-	s := &space{name: name, profile: profile, app: a, hub: h, controller: c}
+	s := &space{name: name, profile: profile, app: a, hub: h, controller: c, task: c == agent, byAgent: c == agent}
 	if err := s.open(url); err != nil {
 		return nil, err
 	}
 	a.mu.Lock()
+	a.made++
+	s.id = a.made
 	a.spaces = append(a.spaces, s)
 	if a.shown == nil {
 		a.shown = s
@@ -88,6 +99,7 @@ func (a *app) engine(profile string) (*hub, error) {
 	h, err := startHub(directory, a.changed, a.clipboard)
 	if err == nil {
 		a.hubs[profile] = h
+		h.listen(a, a.asked)
 	}
 	return h, err
 }
@@ -104,7 +116,7 @@ func (a *app) shownSpace() *space { a.mu.Lock(); defer a.mu.Unlock(); return a.s
 
 func (a *app) find(name string) *space {
 	for _, s := range a.list() {
-		if s.name == name {
+		if s.name == name || strconv.Itoa(s.id) == name {
 			return s
 		}
 	}
@@ -142,9 +154,23 @@ func (a *app) closeSpace(c controller, s *space) error {
 	}
 	a.mu.Lock()
 	index := slices.Index(a.spaces, s)
-	if len(a.spaces) < 2 || index < 0 {
+	if index < 0 {
 		a.mu.Unlock()
-		return errors.New("the last Space stays")
+		return errors.New("the Space is closed already")
+	}
+	if len(a.spaces) == 1 {
+		a.mu.Unlock()
+		if c == human {
+			return errors.New("the last Space stays")
+		}
+		name := "main"
+		if s.name == name {
+			name = "main 2"
+		}
+		if _, err := a.newSpace(name, "default", human, "about:blank"); err != nil {
+			return err
+		}
+		return a.closeSpace(c, s)
 	}
 	a.spaces = slices.Delete(a.spaces, index, index+1)
 	if a.shown == s {
@@ -158,6 +184,35 @@ func (a *app) closeSpace(c controller, s *space) error {
 	return nil
 }
 
+// asked lets the human answer what only they can, and gives control back once they have.
+func (a *app) asked(v *view, event string, q *ask) {
+	if event == "error" {
+		a.mu.Lock()
+		a.problem = q.message
+		a.mu.Unlock()
+		log.Print(q.message)
+		return
+	}
+	if q == nil || q.kind != "permission" && q.kind != "sign-in" {
+		return
+	}
+	go func() { // as the tab is locked
+		for _, s := range a.list() {
+			if !slices.Contains(s.list(), v) {
+				continue
+			}
+			s.mu.Lock()
+			c, reason := s.controller, s.reason
+			s.mu.Unlock()
+			if event == "asked" && c == agent {
+				s.give(human, strings.ReplaceAll(q.message, " ", "_"))
+			} else if event == "answered" && c == human && reason != "" {
+				s.give(agent, "")
+			}
+		}
+	}()
+}
+
 // refresh tells each page whether it is in use. The agent's pages are, whether or not their Space is shown.
 func (a *app) refresh() {
 	a.mu.Lock()
@@ -165,7 +220,7 @@ func (a *app) refresh() {
 		current, byAgent := s.tab(), s.who() == agent
 		for _, v := range s.list() {
 			active := v == current && (byAgent || s == a.shown)
-			v.setActive(active, active && (byAgent || a.focused))
+			v.setActive(active || byAgent, active && (byAgent || a.focused)) // the agent works in several at once
 		}
 		if s == a.shown {
 			e := begin("active_view_changed")

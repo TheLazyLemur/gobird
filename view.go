@@ -4,7 +4,11 @@ import (
 	"encoding/binary"
 	"image"
 	"log"
+	"os"
+	"strings"
 	"sync"
+	"sync/atomic"
+	"time"
 
 	"golang.org/x/sys/unix"
 )
@@ -16,10 +20,19 @@ type sharedImage struct {
 
 // view is a tab of the Hub.
 type view struct {
-	hub    *hub
-	id     uint64
-	opened func(*view)
-	closed func()
+	hub        *hub
+	id         uint64
+	opened     func(*view)
+	closed     func()
+	opener     *view
+	inner      *inner  // if this is an iframe of another site
+	inners     []*view // of a tab
+	innersOf   string  // the frames that they were found among
+	found      [2]int  // the match shown, of how many
+	zoomed     bool
+	touched    time.Time      // by the agent
+	announcing sync.WaitGroup // popups
+	wheeled    atomic.Bool
 
 	mu      sync.Mutex
 	images  map[int]*sharedImage
@@ -37,6 +50,19 @@ type view struct {
 
 	width, height int
 	scale         float64
+
+	evaluating sync.Mutex // and what it guards:
+	watcher    string     // of DevTools
+	prepared   int        // the document that page.js is in
+	empty      bool       // it had no elements then
+	calls      int
+
+	loading  bool                     // another document
+	document int                      // how many there have been
+	left     chan struct{}            // closed when the document goes
+	handled  map[uint64]chan struct{} // for each input that is on its way
+
+	asks []*ask // what the page wants answers to, oldest first
 }
 
 func (v *view) send(name string, fields func(*encoder)) error {
@@ -98,6 +124,42 @@ func (v *view) destroy() {
 	v.mu.Unlock()
 }
 
+func (v *view) search(words string) error {
+	if words == "" {
+		return v.send("view_find_in_page_end", func(*encoder) {})
+	}
+	return v.send("view_find_in_page", func(e *encoder) { e.utf16(words); e.i32(0) })
+}
+
+func (v *view) searchOn(back bool) error {
+	if back {
+		return v.send("view_find_in_page_previous_match", func(*encoder) {})
+	}
+	return v.send("view_find_in_page_next_match", func(*encoder) {})
+}
+
+func (v *view) matches() [2]int { v.mu.Lock(); defer v.mu.Unlock(); return v.found }
+
+// zoom goes a step in or out, or back to normal with 0.
+func (v *view) zoom(step int) error {
+	v.mu.Lock()
+	v.zoomed = step != 0
+	v.mu.Unlock()
+	return v.send(map[int]string{-1: "view_zoom_out", 0: "view_reset_zoom", 1: "view_zoom_in"}[step], func(*encoder) {})
+}
+
+// cssScale is how many pixels of the picture one of the page takes.
+func (v *view) cssScale() float64 {
+	v = v.page()
+	v.mu.Lock()
+	scale, zoomed := v.scale, v.zoomed
+	v.mu.Unlock()
+	if zoomed {
+		v.ask(&scale, "devicePixelRatio")
+	}
+	return scale
+}
+
 func (v *view) reload() error { return v.send("view_reload", func(e *encoder) { e.u8(0) }) }
 
 func (v *view) traverse(delta int) error {
@@ -105,6 +167,9 @@ func (v *view) traverse(delta int) error {
 }
 
 func (v *view) handle(name string, d *decoder) {
+	if os.Getenv("GOBIRD_TRACE") != "" && !strings.Contains(name, "backing") {
+		log.Printf("%s %d %s %.60q", time.Now().Format("05.000"), v.id, name, d.data)
+	}
 	v.mu.Lock()
 	defer v.mu.Unlock()
 	switch name {
@@ -116,6 +181,66 @@ func (v *view) handle(name string, d *decoder) {
 		}
 	case "view_url_change":
 		v.address = d.str()
+	case "view_web_content_crashed":
+		v.hub.mu.Lock()
+		ours := time.Since(v.hub.ended) < 3*time.Second
+		v.hub.mu.Unlock()
+		if ours {
+			go v.reload()
+		}
+		return
+	case "view_loading_state_change":
+		if !d.bool() { // also when nothing came of it, as with a download
+			v.loading = false
+		}
+		return
+	case "view_load_start":
+		v.loading = true
+		return
+	case "view_top_level_navigation_commit":
+		if !d.bool() && !v.loading { // it stays in the document
+			return
+		}
+		v.loading = false
+		v.dropAsks("")
+		v.document++
+		close(v.left)
+		v.left = make(chan struct{})
+		for id, c := range v.handled {
+			close(c)
+			delete(v.handled, id)
+		}
+		v.hub.tell(v, "left", nil)
+	case "view_release_input": // this also comes for the shortcuts that the engine deals with
+		id := d.u64()
+		if c := v.handled[id]; c != nil {
+			close(c)
+			delete(v.handled, id)
+		}
+		return
+	case "view_find_in_page":
+		v.found = [2]int{int(d.u64()) + 1, 0}
+		if d.bool() {
+			v.found[1] = int(d.u64())
+		}
+		if v.found[1] == 0 {
+			v.found[0] = 0
+		}
+	case "view_close_select_dropdown":
+		v.dropAsks("dropdown")
+	case "view_cancel_permission_prompt":
+		v.dropAsks("permission")
+	case "view_cancel_paste_confirmation":
+		v.dropAsks("paste")
+	case "view_cancel_authentication_request":
+		v.dropAsks("sign-in")
+	case "view_request_set_prompt_text":
+		for _, q := range v.asks {
+			if q.kind == "prompt" {
+				q.value = d.utf16()
+				break
+			}
+		}
 	case "view_accessibility_tree_received":
 		d.u64() // sequence
 		t, err := d.tree()
@@ -161,7 +286,19 @@ func (v *view) handle(name string, d *decoder) {
 		v.front, v.size = bitmap, [2]int{d.i32(), d.i32()}
 		v.copyFrame()
 	default:
-		return
+		q := decodeAsk(name, d)
+		if q == nil {
+			return
+		}
+		if d.err != nil {
+			log.Printf("reading %s: %v", name, d.err)
+			return
+		}
+		if q.kind == "menu" {
+			v.dropAsks("menu")
+		}
+		v.asks = append(v.asks, q)
+		v.hub.tell(v, "asked", q)
 	}
 	select {
 	case v.hub.changed <- struct{}{}:
@@ -233,6 +370,9 @@ func (v *view) dimensions() (int, int, float64) {
 	defer v.mu.Unlock()
 	return v.width, v.height, v.scale
 }
+func (v *view) touch()                 { v.mu.Lock(); defer v.mu.Unlock(); v.touched = time.Now() }
+func (v *view) lastTouched() time.Time { v.mu.Lock(); defer v.mu.Unlock(); return v.touched }
+
 func (v *view) title() string      { v.mu.Lock(); defer v.mu.Unlock(); return v.name }
 func (v *view) url() string        { v.mu.Lock(); defer v.mu.Unlock(); return v.address }
 func (v *view) frame() *image.RGBA { v.mu.Lock(); defer v.mu.Unlock(); return v.latest }
@@ -265,8 +405,18 @@ type mouseEvent struct {
 	clicks           int
 }
 
-func (v *view) mouse(m mouseEvent) error {
-	id := v.nextInput()
+// inputDone is closed when the page has dealt with that input.
+func (v *view) inputDone(id uint64) chan struct{} {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	done := make(chan struct{})
+	v.handled[id] = done
+	return done
+}
+
+func (v *view) mouse(m mouseEvent) error { return v.sendMouse(v.nextInput(), m) }
+
+func (v *view) sendMouse(id uint64, m mouseEvent) error {
 	return v.send("view_enqueue_mouse_event", func(e *encoder) {
 		e.u64(id)
 		e.u8(m.kind)
@@ -292,21 +442,23 @@ func (v *view) mouse(m mouseEvent) error {
 }
 
 type keyEvent struct {
+	repeat    bool
 	up        bool
 	key, base uint8 // with Shift applied, and without
 	modifiers uint32
 	char      rune
 }
 
-func (v *view) key(k keyEvent) error {
-	id := v.nextInput()
+func (v *view) key(k keyEvent) error { return v.sendKey(v.nextInput(), k) }
+
+func (v *view) sendKey(id uint64, k keyEvent) error {
 	return v.send("view_enqueue_key_event", func(e *encoder) {
 		e.u64(id)
 		e.bool(k.up)
 		e.u8(k.key)
 		e.u32(k.modifiers)
 		e.u32(uint32(k.char))
-		e.bool(false) // repeat
+		e.bool(k.repeat)
 		e.bool(!k.up && k.char != 0)
 		e.bool(false)
 		e.zeros(1)
