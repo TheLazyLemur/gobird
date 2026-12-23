@@ -42,6 +42,6 @@ go build
 
 ## Licence
 
-GPL-3.0, see [LICENSE](LICENSE). The files in `protocol/` come from Ladybird and keep its [BSD 2-Clause licence](protocol/LICENSE).
+BSD 2-Clause, see [LICENSE](LICENSE), the same as Ladybird. The files in `protocol/` come from Ladybird and keep [its copyright notice](protocol/LICENSE).
 
 This isn't affiliated with Ladybird or ego lite.
