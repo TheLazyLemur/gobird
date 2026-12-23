@@ -12,6 +12,7 @@ import (
 	"syscall"
 
 	gio "gioui.org/app"
+	"gioui.org/unit"
 	"github.com/jezek/xgb"
 	"github.com/jezek/xgb/xproto"
 )
@@ -70,7 +71,11 @@ func browse(profiles, profile string, startAsAgent bool, url string) error {
 	if w.warning = matchEngine(); w.warning != "" {
 		log.Print(w.warning)
 	}
-	a := newApp(profiles, screenOfDesktop(), w)
+	screen, managed := screenOfDesktop()
+	if !managed { // nobody else can make it larger, as on a virtual display
+		w.Option(gio.Size(unit.Dp(screen.w), unit.Dp(screen.h)))
+	}
+	a := newApp(profiles, screen, w)
 	listener, err := serveAgent(a)
 	if err != nil {
 		return err
@@ -123,13 +128,21 @@ func flagGiven(name string) (given bool) {
 	return given
 }
 
-// screenOfDesktop asks X11, which also answers under Wayland, as Gio does not tell.
-func screenOfDesktop() screenSize {
+const managerSign = "_NET_SUPPORTING_WM_CHECK"
+
+// screenOfDesktop asks X11, which also answers under Wayland, as Gio does not tell. It also tells if there is a window
+// manager.
+func screenOfDesktop() (size screenSize, managed bool) {
 	x, err := xgb.NewConn()
 	if err != nil {
-		return screenSize{1920, 1080}
+		return screenSize{1920, 1080}, true
 	}
 	defer x.Close()
 	screen := xproto.Setup(x).DefaultScreen(x)
-	return screenSize{int(screen.WidthInPixels), int(screen.HeightInPixels)}
+	managed = true
+	if atom, err := xproto.InternAtom(x, false, uint16(len(managerSign)), managerSign).Reply(); err == nil {
+		sign, err := xproto.GetProperty(x, false, screen.Root, atom.Atom, xproto.AtomWindow, 0, 1).Reply()
+		managed = err != nil || sign.ValueLen > 0
+	}
+	return screenSize{int(screen.WidthInPixels), int(screen.HeightInPixels)}, managed
 }

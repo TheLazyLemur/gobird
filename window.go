@@ -11,8 +11,6 @@ import (
 	"time"
 
 	gio "gioui.org/app"
-	"gioui.org/f32"
-	"gioui.org/font"
 	gioclip "gioui.org/io/clipboard"
 	"gioui.org/io/event"
 	"gioui.org/io/key"
@@ -21,33 +19,19 @@ import (
 	"gioui.org/op"
 	"gioui.org/op/clip"
 	"gioui.org/op/paint"
-	"gioui.org/unit"
 	"gioui.org/widget"
 	"gioui.org/widget/material"
 )
 
 // In units that do not depend on the density of the screen.
 const (
-	sideWidth     = 200
-	tabHeight     = 36
+	sideWidth     = 224
+	tabHeight     = 44
 	addressHeight = 44
 	topHeight     = tabHeight + addressHeight
+	margin        = 8 // right of the page and below it
+	corner        = 12
 )
-
-var (
-	ink       = rgb(0x1f2328)
-	faint     = rgb(0x6b7280)
-	sideColor = rgb(0xeceef1)
-	strip     = rgb(0xdfe2e7)
-	paper     = rgb(0xffffff)
-	blue      = rgb(0x1e78ff)
-	green     = rgb(0x2e9e4f)
-	red       = rgb(0xc62828)
-)
-
-func rgb(hex uint32) color.NRGBA {
-	return color.NRGBA{R: uint8(hex >> 16), G: uint8(hex >> 8), B: uint8(hex), A: 255}
-}
 
 type (
 	gtx  = layout.Context
@@ -55,7 +39,11 @@ type (
 )
 
 // row is the part of a Space or a tab in our interface.
-type row struct{ open, close widget.Clickable }
+type row struct {
+	open, close widget.Clickable
+	icon        *image.RGBA
+	iconImage   paint.ImageOp
+}
 
 type window struct {
 	gio.Window
@@ -88,8 +76,7 @@ type window struct {
 }
 
 func newWindow() *window {
-	w := &window{theme: material.NewTheme(), rows: map[any]*row{}, page: page{notch: 100}}
-	w.theme.Fg, w.theme.ContrastBg, w.theme.TextSize = ink, blue, 14
+	w := &window{theme: newTheme(), rows: map[any]*row{}, page: page{notch: 100}}
 	w.address.SingleLine, w.address.Submit = true, true
 	w.Option(gio.Title("gobird"), gio.Size(1380, 856))
 	return w
@@ -203,9 +190,9 @@ func (w *window) row(of any) *row {
 
 func (w *window) layout(g gtx) {
 	size := g.Constraints.Max
-	paint.Fill(g.Ops, paper)
-	side, top := g.Dp(sideWidth), g.Dp(topHeight)
-	if pageSize := [2]int{size.X - side, size.Y - top}; (pageSize != w.sized || g.Metric.PxPerDp != w.scale) && pageSize[0] > 0 && pageSize[1] > 0 {
+	paint.Fill(g.Ops, chrome)
+	side, top, edge := g.Dp(sideWidth), g.Dp(topHeight), g.Dp(margin)
+	if pageSize := [2]int{size.X - side - edge, size.Y - top - edge}; (pageSize != w.sized || g.Metric.PxPerDp != w.scale) && pageSize[0] > 0 && pageSize[1] > 0 {
 		w.sized, w.scale = pageSize, g.Metric.PxPerDp
 		w.app.resize(pageSize[0], pageSize[1], float64(w.scale))
 	}
@@ -239,7 +226,7 @@ func (w *window) layout(g gtx) {
 	at(0, 0, side, size.Y, func(g gtx) dims { return w.layoutSide(g, s) })
 	at(side, 0, size.X-side, g.Dp(tabHeight), func(g gtx) dims { return w.layoutTabs(g, s) })
 	at(side, g.Dp(tabHeight), size.X-side, g.Dp(addressHeight), func(g gtx) dims { return w.layoutAddress(g, s) })
-	at(side, top, size.X-side, size.Y-top, func(g gtx) dims { return w.layoutPage(g, s) })
+	at(side, top, size.X-side-edge, size.Y-top-edge, func(g gtx) dims { return w.layoutPage(g, s) })
 	if w.dialog != nil {
 		w.layoutDialog(g)
 	} else if w.focusAddress {
@@ -248,45 +235,7 @@ func (w *window) layout(g gtx) {
 	}
 }
 
-func fill(g gtx, c color.NRGBA) dims {
-	defer clip.Rect{Max: g.Constraints.Min}.Push(g.Ops).Pop()
-	paint.Fill(g.Ops, c)
-	return dims{Size: g.Constraints.Min}
-}
-
-func (w *window) label(size unit.Sp, c color.NRGBA, s string) layout.Widget {
-	l := material.Label(w.theme, size, s)
-	l.Color, l.MaxLines = c, 1
-	return l.Layout
-}
-
-func (w *window) button(click *widget.Clickable, c color.NRGBA, s string) layout.Widget {
-	b := material.Button(w.theme, click, s)
-	b.Background, b.TextSize, b.Inset = c, 13, layout.UniformInset(8)
-	return b.Layout
-}
-
-// quiet is a button that is only its text.
-func (w *window) quiet(click *widget.Clickable, s string) layout.Widget {
-	return func(g gtx) dims {
-		g.Constraints.Min = image.Point{}
-		return material.Clickable(g, click, func(g gtx) dims {
-			return layout.UniformInset(6).Layout(g, w.label(14, faint, s))
-		})
-	}
-}
-
-func dot(c color.NRGBA) layout.Widget {
-	return func(g gtx) dims {
-		d := g.Dp(8)
-		defer clip.Ellipse{Max: image.Pt(d, d)}.Push(g.Ops).Pop()
-		paint.Fill(g.Ops, c)
-		return dims{Size: image.Pt(d, d)}
-	}
-}
-
 func (w *window) layoutSide(g gtx, shown *space) dims {
-	fill(g, sideColor)
 	if w.addSpace.Clicked(g) {
 		w.openDialog(g, shown.profile)
 	}
@@ -294,7 +243,11 @@ func (w *window) layoutSide(g gtx, shown *space) dims {
 		shown.toggle()
 	}
 	children := []layout.FlexChild{layout.Rigid(func(g gtx) dims {
-		return layout.Inset{Left: 14, Top: 12, Bottom: 6}.Layout(g, w.label(11, faint, "SPACES"))
+		return layout.Inset{Left: 10, Bottom: 6}.Layout(g, func(g gtx) dims {
+			return layout.Flex{Alignment: layout.Middle}.Layout(g,
+				layout.Flexed(1, w.strong(13, faint, "Spaces")),
+				layout.Rigid(quiet(&w.addSpace, iconAdd, 18, faint)))
+		})
 	})}
 	for _, s := range w.app.list() {
 		r := w.row(s)
@@ -303,60 +256,74 @@ func (w *window) layoutSide(g gtx, shown *space) dims {
 		} else if r.open.Clicked(g) {
 			w.app.show(s)
 		}
-		children = append(children, layout.Rigid(func(g gtx) dims { return w.layoutSpace(g, s, r, s == shown) }))
+		children = append(children, layout.Rigid(func(g gtx) dims { return w.layoutSpace(g, s, r, s == shown) }), gap(4))
 	}
 	children = append(children,
-		layout.Rigid(func(g gtx) dims {
-			return layout.Inset{Left: 8, Top: 4}.Layout(g, w.quiet(&w.addSpace, "+  New Space"))
-		}),
 		layout.Flexed(1, func(g gtx) dims { return dims{Size: g.Constraints.Min} }),
 		layout.Rigid(func(g gtx) dims { return w.layoutDownloads(g, shown) }),
 		layout.Rigid(func(g gtx) dims {
-			text, c := "Give to agent  (F8)", green
+			g.Constraints.Min.X = g.Constraints.Max.X
 			if shown.who() == agent {
-				text, c = "Take control  (F8)", blue
+				return w.pill(&w.give, blue, paper, "Take over  ·  F8")(g)
 			}
-			return layout.UniformInset(10).Layout(g, w.button(&w.give, c, text))
+			return w.pill(&w.give, ink, paper, "Give to agent  ·  F8")(g)
 		}))
-	return layout.Flex{Axis: layout.Vertical}.Layout(g, children...)
+	return layout.Inset{Left: 10, Right: 10, Top: 8, Bottom: margin}.Layout(g, func(g gtx) dims {
+		return layout.Flex{Axis: layout.Vertical}.Layout(g, children...)
+	})
 }
 
 func (w *window) layoutSpace(g gtx, s *space, r *row, shown bool) dims {
-	background, c := sideColor, green
+	background, doing, c := none, "you", faint
 	if shown {
 		background = paper
 	}
 	if s.who() == agent {
-		c = blue
+		doing, c = "agent", blue
 	}
-	return layout.Background{}.Layout(g, func(g gtx) dims { return fill(g, background) }, func(g gtx) dims {
-		return layout.Flex{Alignment: layout.Middle}.Layout(g,
-			layout.Flexed(1, func(g gtx) dims {
-				return material.Clickable(g, &r.open, func(g gtx) dims {
-					return layout.Inset{Left: 14, Top: 8, Bottom: 8}.Layout(g, func(g gtx) dims {
-						return layout.Flex{Alignment: layout.Middle}.Layout(g,
-							layout.Rigid(dot(c)),
-							layout.Rigid(layout.Spacer{Width: 10}.Layout),
-							layout.Flexed(1, func(g gtx) dims {
-								return layout.Flex{Axis: layout.Vertical}.Layout(g,
-									layout.Rigid(w.label(14, ink, s.name)),
-									layout.Rigid(w.label(11, faint, s.profile+" · "+s.who().String())))
-							}))
-					})
-				})
-			}),
-			layout.Rigid(w.quiet(&r.close, "×")))
+	macro := op.Record(g.Ops)
+	d := tap(g, &r.open, background, corner, func(g gtx) dims {
+		return layout.UniformInset(9).Layout(g, func(g gtx) dims {
+			return layout.Flex{Alignment: layout.Middle}.Layout(g,
+				layout.Rigid(w.initial(s.name, s.id, 30)), gap(10),
+				layout.Flexed(1, func(g gtx) dims {
+					return layout.Flex{Axis: layout.Vertical}.Layout(g,
+						layout.Rigid(w.strong(13, ink, s.name)),
+						layout.Rigid(func(g gtx) dims {
+							return layout.Flex{Alignment: layout.Middle}.Layout(g,
+								layout.Rigid(w.label(12, faint, s.profile+" · ")),
+								layout.Rigid(w.label(12, c, doing)))
+						}))
+				}), gap(24))
+		})
 	})
+	call := macro.Stop()
+	call.Add(g.Ops)
+	if shown {
+		outline(g, d.Size, line, corner)
+	}
+	w.closer(g, r, d.Size)
+	return d
+}
+
+// closer is the button at the end of a row, which shows while the pointer is there.
+func (w *window) closer(g gtx, r *row, size image.Point) {
+	c := none
+	if r.open.Hovered() || r.close.Hovered() {
+		c = faint
+	}
+	wide := g.Dp(26)
+	defer op.Offset(image.Pt(size.X-wide-g.Dp(5), (size.Y-wide)/2)).Push(g.Ops).Pop()
+	quiet(&r.close, iconClose, 14, c)(g)
 }
 
 func (w *window) layoutTabs(g gtx, s *space) dims {
-	fill(g, strip)
 	if w.addTab.Clicked(g) {
 		w.do(func() error { return s.newTab(human, "about:blank") })
 		g.Execute(key.FocusCmd{Tag: &w.address})
 	}
 	tabs, current := s.list(), s.tab()
-	width := min(g.Dp(210), (g.Constraints.Max.X-g.Dp(40))/len(tabs))
+	width := min(g.Dp(220), (g.Constraints.Max.X-g.Dp(52))/len(tabs))
 	var children []layout.FlexChild
 	for i, v := range tabs {
 		r := w.row(v)
@@ -366,24 +333,30 @@ func (w *window) layoutTabs(g gtx, s *space) dims {
 			w.do(func() error { return s.selectTab(human, i) })
 		}
 		children = append(children, layout.Rigid(func(g gtx) dims {
-			g.Constraints = layout.Exact(image.Pt(width, g.Constraints.Max.Y))
+			g.Constraints = layout.Exact(image.Pt(width-g.Dp(4), g.Dp(32)))
+			background, c := none, faint
 			if v == current {
-				fill(g, paper)
+				background, c = paper, ink
 			}
-			return layout.Flex{Alignment: layout.Middle}.Layout(g,
-				layout.Flexed(1, func(g gtx) dims {
-					return material.Clickable(g, &r.open, func(g gtx) dims {
-						title := v.title()
-						if title == "" {
-							title = "New tab"
-						}
-						return layout.Inset{Left: 12, Top: 9, Bottom: 9}.Layout(g, w.label(13, ink, title))
-					})
-				}),
-				layout.Rigid(w.quiet(&r.close, "×")))
-		}))
+			title := v.title()
+			if title == "" || title == "about:blank" {
+				title = "New tab"
+			}
+			d := tap(g, &r.open, background, 16, func(g gtx) dims {
+				return layout.Inset{Left: 11, Right: 28, Top: 8, Bottom: 8}.Layout(g, func(g gtx) dims {
+					g.Constraints.Min.Y = 0
+					return layout.Flex{Alignment: layout.Middle}.Layout(g,
+						layout.Rigid(w.siteIcon(v)), gap(8), layout.Flexed(1, w.label(13, c, title)))
+				})
+			})
+			if v == current {
+				outline(g, d.Size, line, 16)
+			}
+			w.closer(g, r, d.Size)
+			return d
+		}), gap(4))
 	}
-	children = append(children, layout.Rigid(w.quiet(&w.addTab, "+")))
+	children = append(children, layout.Rigid(quiet(&w.addTab, iconAdd, 18, faint)))
 	return layout.Flex{Alignment: layout.Middle}.Layout(g, children...)
 }
 
@@ -430,42 +403,49 @@ func (w *window) layoutAddress(g gtx, s *space) dims {
 	if len(problem) > 110 { // the log has all of it
 		problem = strings.ToValidUTF8(problem[:110], "") + "…"
 	}
-	return layout.Flex{Alignment: layout.Middle}.Layout(g,
-		layout.Rigid(w.quiet(&w.back, "←")),
-		layout.Rigid(w.quiet(&w.forward, "→")),
-		layout.Rigid(w.quiet(&w.reload, "↻")),
-		layout.Flexed(1, func(g gtx) dims {
-			return layout.UniformInset(6).Layout(g, func(g gtx) dims { return w.field(g, &w.address, "Address") })
-		}),
-		layout.Rigid(func(g gtx) dims { return w.layoutFind(g, s) }),
-		layout.Rigid(func(g gtx) dims {
-			if problem == "" {
-				return dims{}
-			}
-			return layout.Inset{Right: 12}.Layout(g, w.label(13, red, problem))
-		}))
+	return layout.Inset{Right: margin, Bottom: 6}.Layout(g, func(g gtx) dims {
+		return layout.Flex{Alignment: layout.Middle}.Layout(g,
+			layout.Rigid(quiet(&w.back, iconBack, 18, ink)), gap(2),
+			layout.Rigid(quiet(&w.forward, iconForward, 18, ink)), gap(2),
+			layout.Rigid(quiet(&w.reload, iconReload, 18, ink)), gap(6),
+			layout.Flexed(1, func(g gtx) dims { return w.layoutURL(g, v) }),
+			layout.Rigid(func(g gtx) dims { return w.layoutFind(g, s) }),
+			layout.Rigid(func(g gtx) dims {
+				if problem == "" {
+					return dims{}
+				}
+				return layout.Inset{Left: 12, Right: 4}.Layout(g, w.label(13, red, problem))
+			}))
+	})
 }
 
-func (w *window) field(g gtx, editor *widget.Editor, hint string) dims {
+func (w *window) layoutURL(g gtx, v *view) dims {
+	i := iconGlobe
+	if strings.HasPrefix(v.url(), "https:") {
+		i = iconLock
+	}
 	return layout.Background{}.Layout(g, func(g gtx) dims {
-		c := sideColor
-		if g.Focused(editor) {
-			c = rgb(0xdbe8ff)
+		d := rounded(g, paper, 18)
+		c := line
+		if g.Focused(&w.address) {
+			c = blue
 		}
-		defer clip.UniformRRect(image.Rectangle{Max: g.Constraints.Min}, g.Dp(6)).Push(g.Ops).Pop()
-		paint.Fill(g.Ops, c)
-		return dims{Size: g.Constraints.Min}
+		outline(g, d.Size, c, 18)
+		return d
 	}, func(g gtx) dims {
-		return layout.Inset{Left: 10, Right: 10, Top: 7, Bottom: 7}.Layout(g, func(g gtx) dims {
-			g.Constraints.Min.X = g.Constraints.Max.X
-			return material.Editor(w.theme, editor, hint).Layout(g)
+		return layout.Inset{Left: 12, Right: 14, Top: 9, Bottom: 7}.Layout(g, func(g gtx) dims {
+			return layout.Flex{Alignment: layout.Middle}.Layout(g,
+				layout.Rigid(picture(i, 15, faint)), gap(8),
+				layout.Flexed(1, func(g gtx) dims { return w.edit(g, &w.address, "Enter an address") }))
 		})
 	})
 }
 
 func (w *window) layoutPage(g gtx, s *space) dims {
 	size := g.Constraints.Max
-	defer clip.Rect{Max: size}.Push(g.Ops).Pop()
+	defer outline(g, size, line, corner)
+	defer clip.UniformRRect(image.Rectangle{Max: size}, g.Dp(corner)).Push(g.Ops).Pop()
+	paint.Fill(g.Ops, paper)
 	v := s.tab()
 	if frame := v.frame(); frame != nil {
 		if frame != w.frame {
@@ -488,28 +468,11 @@ func (w *window) layoutPage(g gtx, s *space) dims {
 	event.Op(g.Ops, &w.page)
 	if s.who() == agent {
 		phase := float64(g.Now.UnixMilli()%2000) / 2000
-		vignette(g, size, 0.55+0.35*math.Sin(2*math.Pi*phase))
+		glow(g, size, 0.75+0.25*math.Sin(2*math.Pi*phase))
 		g.Execute(op.InvalidateCmd{At: g.Now.Add(50 * time.Millisecond)})
 	}
 	w.layoutOverlay(g, s, size)
 	return dims{Size: size}
-}
-
-// vignette is blue at each edge, and fades inwards.
-func vignette(g gtx, size image.Point, strength float64) {
-	depth := g.Dp(36)
-	from, to := blue, blue
-	from.A, to.A = uint8(255*strength), 0
-	w, h, d := float32(size.X), float32(size.Y), float32(depth)
-	edge := func(area image.Rectangle, start, end f32.Point) {
-		defer clip.Rect(area).Push(g.Ops).Pop()
-		paint.LinearGradientOp{Stop1: start, Color1: from, Stop2: end, Color2: to}.Add(g.Ops)
-		paint.PaintOp{}.Add(g.Ops)
-	}
-	edge(image.Rect(0, 0, size.X, depth), f32.Pt(0, 0), f32.Pt(0, d))
-	edge(image.Rect(0, size.Y-depth, size.X, size.Y), f32.Pt(0, h), f32.Pt(0, h-d))
-	edge(image.Rect(0, 0, depth, size.Y), f32.Pt(0, 0), f32.Pt(d, 0))
-	edge(image.Rect(size.X-depth, 0, size.X, size.Y), f32.Pt(w, 0), f32.Pt(w-d, 0))
 }
 
 // spaceDialog asks for the name and the profile of a new Space.
@@ -578,26 +541,22 @@ func (w *window) layoutDialog(g gtx) {
 	}
 
 	defer clip.Rect{Max: g.Constraints.Max}.Push(g.Ops).Pop()
-	paint.Fill(g.Ops, color.NRGBA{A: 90})
+	paint.Fill(g.Ops, color.NRGBA{A: 70})
 	event.Op(g.Ops, &d.scrim)
 	layout.Center.Layout(g, func(g gtx) dims {
 		g.Constraints = layout.Constraints{Min: image.Pt(g.Dp(360), 0), Max: image.Pt(g.Dp(360), g.Constraints.Max.Y)}
 		return layout.Background{}.Layout(g, func(g gtx) dims {
-			defer clip.UniformRRect(image.Rectangle{Max: g.Constraints.Min}, g.Dp(10)).Push(g.Ops).Pop()
-			paint.Fill(g.Ops, paper)
-			return dims{Size: g.Constraints.Min}
+			return floating(g, paper, 18)
 		}, func(g gtx) dims {
-			return layout.UniformInset(20).Layout(g, func(g gtx) dims { return w.layoutDialogFields(g, d) })
+			return layout.UniformInset(24).Layout(g, func(g gtx) dims { return w.layoutDialogFields(g, d) })
 		})
 	})
 }
 
 func (w *window) layoutDialogFields(g gtx, d *spaceDialog) dims {
-	gap := layout.Rigid(layout.Spacer{Height: 12}.Layout)
-	title := material.Label(w.theme, 18, "New Space")
-	title.Font.Weight = font.Bold
+	gap := gap(12)
 	return layout.Flex{Axis: layout.Vertical}.Layout(g,
-		layout.Rigid(title.Layout), gap,
+		layout.Rigid(w.strong(18, ink, "New Space")), gap,
 		layout.Rigid(func(g gtx) dims { return w.field(g, &d.name, "Name") }), gap,
 		layout.Rigid(w.label(12, faint, "Profile, which holds the logins")),
 		layout.Rigid(func(g gtx) dims {
@@ -613,8 +572,8 @@ func (w *window) layoutDialogFields(g gtx, d *spaceDialog) dims {
 		}), gap,
 		layout.Rigid(func(g gtx) dims {
 			return layout.Flex{Spacing: layout.SpaceStart}.Layout(g,
-				layout.Rigid(w.button(&d.cancel, faint, "Cancel")),
+				layout.Rigid(w.button(&d.cancel, false, "Cancel")),
 				layout.Rigid(layout.Spacer{Width: 8}.Layout),
-				layout.Rigid(w.button(&d.create, blue, "Create")))
+				layout.Rigid(w.button(&d.create, true, "Create")))
 		}))
 }

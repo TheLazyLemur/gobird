@@ -41,6 +41,6 @@ go build
 
 ## Licence
 
-BSD 2-Clause, see [LICENSE](LICENSE), the same as Ladybird. The files in `protocol/` come from Ladybird and keep [its copyright notice](protocol/LICENSE). The SDK and guide in `ego/` come from [ego lite](https://github.com/citrolabs/ego-lite) and are under [its MIT licence](ego/LICENSE).
+BSD 2-Clause, see [LICENSE](LICENSE), the same as Ladybird. The files in `protocol/` come from Ladybird and keep [its copyright notice](protocol/LICENSE). The Inter font in `fonts/` is under [its own open licence](fonts/LICENSE). The SDK and guide in `ego/` come from [ego lite](https://github.com/citrolabs/ego-lite) and are under [its MIT licence](ego/LICENSE).
 
 This isn't affiliated with Ladybird or ego lite.

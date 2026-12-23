@@ -41,6 +41,7 @@ type view struct {
 	latest  *image.RGBA // never changed once it is here
 	cursor  int         // Gfx::StandardCursor
 	name    string
+	site    *image.RGBA // its icon
 	address string
 	inputs  uint64
 	readers []chan *tree // waiting for the tree of the page
@@ -79,8 +80,8 @@ func (v *view) resize(w, h int, scale float64) {
 	v.send("view_set_viewport", func(e *encoder) { e.i32(w); e.i32(h); e.f64(scale) })
 	// The window is the page and our own interface around it.
 	v.send("view_set_window_size", func(e *encoder) {
-		e.i32(int(float64(w)/scale) + sideWidth)
-		e.i32(int(float64(h)/scale) + topHeight)
+		e.i32(int(float64(w)/scale) + sideWidth + margin)
+		e.i32(int(float64(h)/scale) + topHeight + margin)
 	})
 }
 
@@ -179,6 +180,8 @@ func (v *view) handle(name string, d *decoder) {
 		if d.u8() == 0 { // rather than an image
 			v.cursor = d.i32()
 		}
+	case "view_favicon_change":
+		v.site = d.picture()
 	case "view_url_change":
 		v.address = d.str()
 	case "view_web_content_crashed":
@@ -320,6 +323,32 @@ func (v *view) copyFrame() {
 	v.latest = to
 }
 
+// picture is a small one, or nil. It is copied, so the engine can have it back.
+func (d *decoder) picture() *image.RGBA {
+	if !d.bool() || !d.bool() {
+		return nil
+	}
+	fd := d.fd()
+	w, h, format := d.i32(), d.i32(), d.u32()
+	if d.err != nil || w <= 0 || h <= 0 || w > 1024 || h > 1024 {
+		return nil
+	}
+	defer unix.Close(fd)
+	pixels, err := unix.Mmap(fd, 0, w*h*4, unix.PROT_READ, unix.MAP_SHARED)
+	if err != nil {
+		return nil
+	}
+	defer unix.Munmap(pixels)
+	to := image.NewRGBA(image.Rect(0, 0, w, h))
+	copy(to.Pix, pixels)
+	if format < 3 { // blue comes first
+		for i := 0; i < len(to.Pix); i += 4 {
+			to.Pix[i], to.Pix[i+2] = to.Pix[i+2], to.Pix[i]
+		}
+	}
+	return to
+}
+
 // addImages refuses images in GPU memory, which the engine sends until it has heard that we want shared memory.
 func (v *view) addImages(d *decoder) (ids []int, usable bool) {
 	ids = make([]int, d.u32())
@@ -374,6 +403,7 @@ func (v *view) touch()                 { v.mu.Lock(); defer v.mu.Unlock(); v.tou
 func (v *view) lastTouched() time.Time { v.mu.Lock(); defer v.mu.Unlock(); return v.touched }
 
 func (v *view) title() string      { v.mu.Lock(); defer v.mu.Unlock(); return v.name }
+func (v *view) icon() *image.RGBA  { v.mu.Lock(); defer v.mu.Unlock(); return v.site }
 func (v *view) url() string        { v.mu.Lock(); defer v.mu.Unlock(); return v.address }
 func (v *view) frame() *image.RGBA { v.mu.Lock(); defer v.mu.Unlock(); return v.latest }
 func (v *view) pointer() int       { v.mu.Lock(); defer v.mu.Unlock(); return v.cursor }

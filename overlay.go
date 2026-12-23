@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"gioui.org/font"
 	"gioui.org/io/event"
 	"gioui.org/io/key"
 	"gioui.org/io/pointer"
@@ -18,7 +19,6 @@ import (
 	"gioui.org/op"
 	"gioui.org/op/clip"
 	"gioui.org/op/paint"
-	"gioui.org/unit"
 	"gioui.org/widget"
 	"gioui.org/widget/material"
 )
@@ -121,39 +121,29 @@ func (w *window) layoutAgentBar(g gtx, s *space, size image.Point) {
 		s.give(human, "")
 	}
 	s.mu.Lock()
-	text := "The agent is working"
+	text := s.name
 	if s.doing != "" {
 		text = s.doing
 	}
 	s.mu.Unlock()
-	if words := []rune(text); len(words) > 70 {
-		text = string(words[:69]) + "…"
-	}
-	background := blue
+	background := night
 	if since := g.Now.Sub(o.refused); since < 1200*time.Millisecond && since/(150*time.Millisecond)%2 == 0 {
 		background = red
 	}
-	at(g, size, func(b dims) image.Point { return image.Pt((size.X-b.Size.X)/2, g.Dp(8)) }, func(g gtx) dims {
-		return layout.Background{}.Layout(g, func(g gtx) dims { return rounded(g, background, 18) }, func(g gtx) dims {
-			return layout.Inset{Left: 16, Right: 6, Top: 4, Bottom: 4}.Layout(g, func(g gtx) dims {
+	at(g, size, func(b dims) image.Point { return image.Pt((size.X-b.Size.X)/2, size.Y-b.Size.Y-g.Dp(20)) }, func(g gtx) dims {
+		return layout.Background{}.Layout(g, func(g gtx) dims { return rounded(g, background, 16) }, func(g gtx) dims {
+			return layout.Inset{Left: 16, Right: 10, Top: 9, Bottom: 9}.Layout(g, func(g gtx) dims {
 				return layout.Flex{Alignment: layout.Middle}.Layout(g,
-					layout.Rigid(w.label(13, paper, text)),
-					layout.Rigid(layout.Spacer{Width: 14}.Layout),
+					layout.Rigid(picture(iconPointer, 20, paper)), gap(12),
 					layout.Rigid(func(g gtx) dims {
-						b := material.Button(w.theme, &o.take, "Take control")
-						b.Background, b.Color, b.TextSize, b.CornerRadius = paper, blue, 13, 14
-						b.Inset = layout.Inset{Left: 12, Right: 12, Top: 6, Bottom: 6}
-						return b.Layout(g)
-					}))
+						return layout.Flex{Axis: layout.Vertical}.Layout(g,
+							layout.Rigid(w.strong(13, paper, shorten(text, 60))),
+							layout.Rigid(w.label(12, faded(paper, 170), "Agent is in control")))
+					}), gap(20),
+					layout.Rigid(w.pill(&o.take, rgb(0x46484e), paper, "Take over")))
 			})
 		})
 	})
-}
-
-func rounded(g gtx, c color.NRGBA, radius unit.Dp) dims {
-	defer clip.UniformRRect(image.Rectangle{Max: g.Constraints.Min}, g.Dp(radius)).Push(g.Ops).Pop()
-	paint.Fill(g.Ops, c)
-	return dims{Size: g.Constraints.Min}
 }
 
 // at puts something where place says, once its size is known. Clicks do not go through it.
@@ -206,11 +196,9 @@ func (w *window) layoutChoices(g gtx, size, near image.Point, width int, options
 	at(g, size, place, func(g gtx) dims {
 		g.Constraints = layout.Constraints{Min: image.Pt(max(width, g.Dp(190)), 0), Max: image.Pt(max(width, g.Dp(190)), min(size.Y, g.Dp(380)))}
 		return layout.Background{}.Layout(g, func(g gtx) dims {
-			rounded(g, strip, 6)
-			g.Constraints.Min = g.Constraints.Min.Sub(image.Pt(2, 2))
-			defer op.Offset(image.Pt(1, 1)).Push(g.Ops).Pop()
-			rounded(g, paper, 6)
-			return dims{Size: g.Constraints.Min.Add(image.Pt(2, 2))}
+			rounded(g, paper, 10)
+			outline(g, g.Constraints.Min, line, 10)
+			return dims{Size: g.Constraints.Min}
 		}, func(g gtx) dims {
 			return layout.UniformInset(4).Layout(g, func(g gtx) dims {
 				return material.List(w.theme, &o.list).Layout(g, len(options), func(g gtx, i int) dims {
@@ -218,12 +206,18 @@ func (w *window) layoutChoices(g gtx, size, near image.Point, width int, options
 					if options[i].heading || options[i].disabled {
 						c = faint
 					}
-					if options[i].selected {
-						text = "✓ " + text
-					}
-					return material.Clickable(g, &buttons[i], func(g gtx) dims {
+					return tap(g, &buttons[i], none, 7, func(g gtx) dims {
 						g.Constraints.Min.X = g.Constraints.Max.X
-						return layout.Inset{Left: 10, Right: 10, Top: 6, Bottom: 6}.Layout(g, w.label(13, c, text))
+						return layout.Inset{Left: 10, Right: 10, Top: 7, Bottom: 7}.Layout(g, func(g gtx) dims {
+							return layout.Flex{Alignment: layout.Middle}.Layout(g,
+								layout.Flexed(1, w.label(13, c, text)),
+								layout.Rigid(func(g gtx) dims {
+									if !options[i].selected {
+										return dims{}
+									}
+									return picture(iconCheck, 15, blue)(g)
+								}))
+						})
 					})
 				})
 			})
@@ -344,9 +338,10 @@ func (w *window) layoutCard(g gtx, s *space, q *ask) {
 	case "file":
 		title, ok = "Choose a file", "Choose"
 	}
-	gap := layout.Rigid(layout.Spacer{Height: 12}.Layout)
+	gap := gap(14)
 	rows := []layout.FlexChild{layout.Rigid(func(g gtx) dims {
 		l := material.Label(w.theme, 15, title)
+		l.Font.Weight = font.Medium
 		l.MaxLines = 12
 		return l.Layout(g)
 	}), gap}
@@ -363,14 +358,14 @@ func (w *window) layoutCard(g gtx, s *space, q *ask) {
 	rows = append(rows, layout.Rigid(func(g gtx) dims {
 		buttons := []layout.FlexChild{}
 		if cancel != "" {
-			buttons = append(buttons, layout.Rigid(w.button(&o.cancel, faint, cancel)), layout.Rigid(layout.Spacer{Width: 8}.Layout))
+			buttons = append(buttons, layout.Rigid(w.button(&o.cancel, false, cancel)), layout.Rigid(layout.Spacer{Width: 8}.Layout))
 		}
-		return layout.Flex{Spacing: layout.SpaceStart}.Layout(g, append(buttons, layout.Rigid(w.button(&o.ok, blue, ok)))...)
+		return layout.Flex{Spacing: layout.SpaceStart}.Layout(g, append(buttons, layout.Rigid(w.button(&o.ok, true, ok)))...)
 	}))
 	layout.Center.Layout(g, func(g gtx) dims {
 		g.Constraints = layout.Constraints{Min: image.Pt(g.Dp(400), 0), Max: image.Pt(g.Dp(400), g.Constraints.Max.Y)}
-		return layout.Background{}.Layout(g, func(g gtx) dims { return rounded(g, paper, 10) }, func(g gtx) dims {
-			return layout.UniformInset(20).Layout(g, func(g gtx) dims { return layout.Flex{Axis: layout.Vertical}.Layout(g, rows...) })
+		return layout.Background{}.Layout(g, func(g gtx) dims { return floating(g, paper, 18) }, func(g gtx) dims {
+			return layout.UniformInset(24).Layout(g, func(g gtx) dims { return layout.Flex{Axis: layout.Vertical}.Layout(g, rows...) })
 		})
 	})
 }
@@ -407,15 +402,18 @@ func (w *window) layoutFiles(g gtx) dims {
 	}
 	g.Constraints.Max.Y = min(g.Constraints.Max.Y, g.Dp(260))
 	return material.List(w.theme, &o.list).Layout(g, len(buttons), func(g gtx, i int) dims {
-		name := ".."
+		name, kind := "..", iconFolder
 		if i > 0 {
-			if name = o.files[i-1].Name(); o.files[i-1].IsDir() {
-				name += "/"
+			if name = o.files[i-1].Name(); !o.files[i-1].IsDir() {
+				kind = iconFile
 			}
 		}
-		return material.Clickable(g, &buttons[i], func(g gtx) dims {
+		return tap(g, &buttons[i], none, 7, func(g gtx) dims {
 			g.Constraints.Min.X = g.Constraints.Max.X
-			return layout.UniformInset(5).Layout(g, w.label(13, ink, name))
+			return layout.UniformInset(6).Layout(g, func(g gtx) dims {
+				return layout.Flex{Alignment: layout.Middle}.Layout(g,
+					layout.Rigid(picture(kind, 16, faint)), gap(8), layout.Rigid(w.label(13, ink, name)))
+			})
 		})
 	})
 }
@@ -465,7 +463,7 @@ func (w *window) layoutFind(g gtx, s *space) dims {
 		g.Execute(key.FocusCmd{Tag: &w.page})
 	}
 	found := v.matches()
-	return layout.Flex{Alignment: layout.Middle}.Layout(g,
+	return layout.Flex{Alignment: layout.Middle}.Layout(g, gap(8),
 		layout.Rigid(func(g gtx) dims {
 			g.Constraints.Max.X = g.Dp(200)
 			return w.field(g, &o.find, "Find in page")
@@ -473,7 +471,7 @@ func (w *window) layoutFind(g gtx, s *space) dims {
 		layout.Rigid(func(g gtx) dims {
 			return layout.UniformInset(6).Layout(g, w.label(12, faint, fmt.Sprintf("%d/%d", found[0], found[1])))
 		}),
-		layout.Rigid(w.quiet(&o.back, "↑")), layout.Rigid(w.quiet(&o.next, "↓")), layout.Rigid(w.quiet(&o.finish, "×")))
+		layout.Rigid(quiet(&o.back, iconUp, 18, faint)), layout.Rigid(quiet(&o.next, iconDown, 18, faint)), layout.Rigid(quiet(&o.finish, iconClose, 16, faint)))
 }
 
 // layoutDownloads lists the last few, in the column of Spaces.
@@ -483,7 +481,7 @@ func (w *window) layoutDownloads(g gtx, s *space) dims {
 		return dims{}
 	}
 	rows := []layout.FlexChild{layout.Rigid(func(g gtx) dims {
-		return layout.Inset{Left: 14, Bottom: 4}.Layout(g, w.label(11, faint, "DOWNLOADS"))
+		return layout.Inset{Left: 10, Bottom: 4}.Layout(g, w.strong(13, faint, "Downloads"))
 	})}
 	for _, d := range downloads[max(0, len(downloads)-4):] {
 		c, text := ink, filepath.Base(d.path)
@@ -497,8 +495,12 @@ func (w *window) layoutDownloads(g gtx, s *space) dims {
 			c = red
 		}
 		rows = append(rows, layout.Rigid(func(g gtx) dims {
-			return layout.Inset{Left: 14, Right: 8, Top: 2, Bottom: 2}.Layout(g, w.label(12, c, text))
+			return layout.Inset{Left: 10, Right: 8, Top: 4, Bottom: 4}.Layout(g, func(g gtx) dims {
+				return layout.Flex{Alignment: layout.Middle}.Layout(g,
+					layout.Rigid(picture(iconDownload, 14, c)), gap(8), layout.Flexed(1, w.label(12, c, text)))
+			})
 		}))
 	}
+	rows = append(rows, gap(12))
 	return layout.Flex{Axis: layout.Vertical}.Layout(g, rows...)
 }

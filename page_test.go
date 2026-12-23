@@ -2,6 +2,10 @@ package main
 
 import (
 	"fmt"
+	"image"
+	"image/color"
+	"image/draw"
+	"image/png"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -293,5 +297,40 @@ func TestScriptWaitsForAPageThatComesInParts(t *testing.T) {
 	// ... it gets the text rather than an error
 	if !strings.Contains(out, "Parts") {
 		t.Errorf("read: %s", out)
+	}
+}
+
+func TestTabHasTheIconOfItsSite(t *testing.T) {
+	// given
+	// ... a site with a red icon
+	a, _ := newProbe(t)
+	red := image.NewRGBA(image.Rect(0, 0, 16, 16))
+	draw.Draw(red, red.Rect, image.NewUniform(color.RGBA{200, 10, 20, 255}), image.Point{}, draw.Src)
+	site := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/icon.png" {
+			w.Header().Set("Content-Type", "image/png")
+			png.Encode(w, red)
+			return
+		}
+		w.Header().Set("Content-Type", "text/html")
+		io.WriteString(w, `<link rel="icon" href="/icon.png"><p>red</p>`)
+	}))
+	defer site.Close()
+	s := openPage(t, a, `<p>none</p>`)
+
+	// when
+	// ... it opens
+	s.load(agent, site.URL)
+	for end := time.Now().Add(5 * time.Second); s.tab().icon() == nil && time.Now().Before(end); {
+		time.Sleep(20 * time.Millisecond)
+	}
+
+	// then
+	// ... the tab has the icon in its own colours
+	if s.tab().icon() == nil {
+		t.Fatal("no icon")
+	}
+	if r, g, b, _ := s.tab().icon().At(1, 1).RGBA(); r>>8 != 200 || g>>8 != 10 || b>>8 != 20 {
+		t.Errorf("the icon is %d %d %d", r>>8, g>>8, b>>8)
 	}
 }
